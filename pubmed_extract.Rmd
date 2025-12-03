@@ -1,0 +1,202 @@
+---
+title: "wos_extraction"
+author: "Vani Gupta"
+date: "2025-12-02"
+output: word_document
+---
+
+```{r}
+install.packages(c("rentrez"))
+
+```
+
+```{r}
+Sys.setenv(WOS_starter_API_KEY = "0733f0910d9cd0b03fbcab0fd0da5c620162a1cc")
+api_key <- Sys.getenv("WOS_starter_API_KEY")
+```
+
+```{r}
+base_url <- "https://api.clarivate.com/api/wos-starter"
+res <- GET(
+  url = base_url,
+  query = list(q = "mindfulness AND India", limit = 5),
+  add_headers("X-ApiKey" = Sys.getenv("WOS_starter_API_KEY"))
+)
+fromJSON(content(res, "text"))
+
+```
+
+```{r}
+# -----------------------------
+# Setup
+# -----------------------------
+library(rentrez)
+library(dplyr)
+library(purrr)
+library(xml2)
+
+# Add your details
+Entrez.email <- "vani.95@gmail.com"
+Sys.setenv(ENTREZ_KEY = "10aef7bd5222f79123d471d9770485907408")  # replace with your actual key
+
+
+# -----------------------------
+# Define parameters
+# -----------------------------
+search_term <- "mindfulness"
+max_results_per_year <- 4000
+years <- 1990:2025
+all_articles <- list()
+
+
+for (year in years) {
+  message("Fetching articles for year: ", year)
+
+  search <- entrez_search(
+    db = "pubmed",
+    term = search_term,
+    retmax = max_results_per_year,
+    mindate = paste0(year, "/01/01"),
+    maxdate = paste0(year, "/12/31")
+  )
+
+  ids <- search$ids
+  if (length(ids) == 0) {
+    message("No articles found for ", year)
+    next
+  }
+
+  message("Found ", length(ids), " articles; fetching details...")
+
+  id_batches <- split(ids, ceiling(seq_along(ids) / 200))
+
+  for (batch in id_batches) {
+    Sys.sleep(0.3)
+
+    xml_text_data <- entrez_fetch(
+      db = "pubmed",
+      id = batch,
+      rettype = "xml",
+      parsed = FALSE
+    )
+
+    xml_parsed <- xml2::read_xml(xml_text_data)
+    articles <- xml2::xml_find_all(xml_parsed, "//PubmedArticle")
+
+    for (art in articles) {
+      # --- Identification and core metadata ---
+      pmid <- xml2::xml_text(xml2::xml_find_first(art, ".//PMID"))
+      title <- xml2::xml_text(xml2::xml_find_first(art, ".//ArticleTitle"))
+      abstract <- paste(xml2::xml_text(xml2::xml_find_all(art, ".//AbstractText")), collapse = " ")
+      journal <- xml2::xml_text(xml2::xml_find_first(art, ".//Journal/Title"))
+      issn <- xml2::xml_text(xml2::xml_find_first(art, ".//Journal/ISSN"))
+      pub_year <- xml2::xml_text(xml2::xml_find_first(art, ".//PubDate/Year"))
+      pub_type <- paste(xml2::xml_text(xml2::xml_find_all(art, ".//PublicationType")), collapse = "; ")
+      mesh_terms <- paste(xml2::xml_text(xml2::xml_find_all(art, ".//MeshHeading/DescriptorName")), collapse = "; ")
+      keywords <- paste(xml2::xml_text(xml2::xml_find_all(art, ".//Keyword")), collapse = "; ")
+      language <- xml2::xml_text(xml2::xml_find_first(art, ".//Language"))
+      authors <- paste(xml2::xml_text(xml2::xml_find_all(art, ".//Author/LastName")), collapse = "; ")
+      affiliations <- paste(xml2::xml_text(xml2::xml_find_all(art, ".//Affiliation")), collapse = "; ")
+      doi <- xml2::xml_text(xml2::xml_find_first(art, ".//ArticleId[@IdType='doi']"))
+      pmcid <- xml2::xml_text(xml2::xml_find_first(art, ".//ArticleId[@IdType='pmc']"))
+      status <- xml2::xml_text(xml2::xml_find_first(art, ".//PublicationStatus"))
+
+      # --- NEW: Grant Support ---
+      grant_ids <- paste(xml2::xml_text(xml2::xml_find_all(art, ".//GrantList/Grant/GrantID")), collapse = "; ")
+      grant_agencies <- paste(xml2::xml_text(xml2::xml_find_all(art, ".//GrantList/Grant/Agency")), collapse = "; ")
+      grant_countries <- paste(xml2::xml_text(xml2::xml_find_all(art, ".//GrantList/Grant/Country")), collapse = "; ")
+
+      # --- Handle missing ---
+      if (is.na(pub_year) || !nzchar(pub_year)) pub_year <- year
+      if (is.na(title) || !nzchar(title)) title <- NA
+      if (is.na(abstract) || !nzchar(abstract)) abstract <- NA
+      if (is.na(journal) || !nzchar(journal)) journal <- NA
+      if (is.na(pub_type) || !nzchar(pub_type)) pub_type <- NA
+      if (is.na(language) || !nzchar(language)) language <- NA
+      if (is.na(mesh_terms) || !nzchar(mesh_terms)) mesh_terms <- NA
+      if (is.na(keywords) || !nzchar(keywords)) keywords <- NA
+      if (is.na(affiliations) || !nzchar(affiliations)) affiliations <- NA
+      if (is.na(doi) || !nzchar(doi)) doi <- NA
+      if (is.na(status) || !nzchar(status)) status <- NA
+      if (is.na(grant_ids) || !nzchar(grant_ids)) grant_ids <- NA
+      if (is.na(grant_agencies) || !nzchar(grant_agencies)) grant_agencies <- NA
+      if (is.na(grant_countries) || !nzchar(grant_countries)) grant_countries <- NA
+
+      # --- Store ---
+      all_articles <- append(all_articles, list(
+        data.frame(
+          PMID = pmid,
+          Title = title,
+          Abstract = abstract,
+          Journal = journal,
+          ISSN = issn,
+          Publication_Year = as.integer(pub_year),
+          Publication_Type = pub_type,
+          MeSH_Terms = mesh_terms,
+          Keywords = keywords,
+          Language = language,
+          Authors = authors,
+          Affiliations = affiliations,
+          DOI = doi,
+          PMCID = pmcid,
+          Status = status,
+          Grant_IDs = grant_ids,
+          Grant_Agencies = grant_agencies,
+          Grant_Countries = grant_countries,
+          stringsAsFactors = FALSE
+        )
+      ))
+    }
+  }
+
+  message("Completed year ", year)
+}
+
+df <- dplyr::bind_rows(all_articles)
+write.csv(df, "pubmed_contemplative_1990_2025_with_grants_full.csv", row.names = FALSE)
+
+message("Saved ", nrow(df), " records to 'pubmed_contemplative_1990_2025_with_grants_full.csv'.")
+
+```
+
+
+```{r}
+library(rentrez)
+
+
+search_term <- "mindfulness"
+years <- 1990:2025
+
+counts <- sapply(years, function(y) {
+  res <- entrez_search(
+    db = "pubmed",
+    term = search_term,
+    mindate = paste0(y, "/01/01"),
+    maxdate = paste0(y, "/12/31"),
+    retmax = 0
+  )
+  Sys.sleep(0.2)
+  return(res$count)
+})
+
+year_counts <- data.frame(Year = years, Count = counts)
+year_counts
+
+```
+```{r}
+sum(year_counts$Count)
+```
+
+```{r}
+library(ggplot2)
+
+df_counts <- data.frame(Year = years, Count = counts)
+ggplot(df_counts, aes(Year, Count)) +
+  geom_line(color="steelblue") +
+  geom_point(color="darkred") +
+  theme_minimal() +
+  labs(title="Mindfulness Articles on PubMed (1990–2025)",
+       x="Year", y="Number of Articles")
+
+```
+

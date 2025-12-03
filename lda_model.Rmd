@@ -1,0 +1,166 @@
+---
+title: "pubmed_stm"
+author: "Vani Gupta"
+date: "2025-12-03"
+output: word_document
+---
+
+```{r}
+library(stm)
+library(tidyverse)
+library(tidytext)
+```
+
+```{r}
+df <- read.csv("corrected_csv_data.csv", stringsAsFactors = FALSE)
+```
+
+```{r}
+df$text <- paste(df$Title, df$Abstract)
+df$text <- trimws(df$text)
+
+```
+
+```{r}
+df <- df %>% filter(nchar(text) > 20)
+```
+
+```{r}
+df$year <- as.numeric(df$Publication_Year)
+
+```
+```{r}
+df_clean <- df %>%
+  filter(Language == "eng") %>% 
+  filter(grepl("\\bJournal Article\\b", Publication_Type, ignore.case = TRUE))
+nrow(df_clean)
+
+```
+
+```{r}
+
+processed <- textProcessor(
+  documents = df_clean$text,
+  metadata  = df_clean,
+  lowercase = TRUE,
+  removestopwords = TRUE,
+  removenumbers = TRUE,
+  removepunctuation = TRUE,
+  stem = TRUE
+)
+
+out <- prepDocuments(
+  processed$documents,
+  processed$vocab,
+  processed$meta,
+  lower.thresh = 5     # removes rare words, improves convergence
+)
+
+
+```
+
+
+```{r}
+docs  <- out$documents
+vocab <- out$vocab
+meta  <- out$meta
+
+```
+
+```{r}
+set.seed(123)
+stm_model <- stm(
+  documents = docs,
+  vocab = vocab,
+  K = 25,
+  data = meta,
+  max.em.its = 150,
+  init.type = "LDA"
+)
+
+
+```
+
+```{r}
+labelTopics(stm_model, n = 10)
+
+```
+
+```{r}
+plot(stm_model, type = "summary")
+
+```
+
+```{r}
+thoughts <- findThoughts(stm_model, texts = df$text, n = 5)
+thoughts
+
+```
+```{r}
+
+
+df_lda <- df %>%
+  filter(Language == "eng") %>%
+  filter(grepl("Journal Article", Publication_Type, ignore.case = TRUE))
+
+df_lda$text <- paste(df_lda$Title, df_lda$Abstract)
+df_lda$text <- trimws(df_lda$text)
+
+df_lda <- df_lda %>% filter(nchar(text) > 30)
+
+
+tokens <- df_lda %>%
+  unnest_tokens(word, text) %>%
+  anti_join(stop_words, by = "word") %>%
+  filter(!str_detect(word, "^[0-9]+$"))
+
+```
+
+```{r}
+dtm <- tokens %>%
+  count(PMID, word) %>%
+  cast_dtm(PMID, word, n)
+
+```
+
+```{r}
+library(topicmodels)
+
+k <- 25  # number of topics
+lda_model <- LDA(dtm, k = k, control = list(seed = 123))
+
+```
+
+```{r}
+library(tidytext)
+
+topic_terms <- tidy(lda_model, matrix = "beta")
+
+```
+
+```{r}
+top_terms <- topic_terms %>%
+  group_by(topic) %>%
+  slice_max(beta, n = 10) %>%
+  ungroup() %>%
+  mutate(term = reorder_within(term, beta, topic))
+
+```
+
+```{r}
+library(ggplot2)
+
+ggplot(top_terms, aes(x = term, y = beta, fill = factor(topic))) +
+  geom_col(show.legend = FALSE) +
+  coord_flip() +
+  tidytext::scale_x_reordered() +
+  facet_wrap(~ topic, scales = "free_y") +
+  theme_minimal() +
+  labs(
+    title = "Top Terms in Each LDA Topic",
+    x = "Term",
+    y = "β Probability"
+  )
+
+```
+

@@ -1,0 +1,477 @@
+---
+title: "analysis_pubmed"
+author: "Vani Gupta"
+date: "2025-12-02"
+output: word_document
+---
+```{r}
+#install.packages("text2vec")
+install.packages("uwot")
+install.packages("dbscan")
+```
+
+```{r}
+library(dplyr)
+library(readxl)
+library(tidyverse)
+```
+
+```{r}
+# 1. Load data
+#df <- read.csv("pubmed_contemplative_1990_2025_with_grants_full.csv",
+#               stringsAsFactors = FALSE)
+df <- read.csv("corrected_csv_data.csv", stringsAsFactors = FALSE)
+```
+
+```{r}
+names(df)
+```
+
+```{r}
+# 2. Quick inspection
+head(df)
+str(df)
+summary(df)
+
+```
+
+```{r}
+# 3. Basic descriptives
+# Number of rows
+nrow(df)
+
+# 4. Subset to Journal Articles
+df_journal <- df %>%
+  filter(grepl("Journal Article", Publication_Type, ignore.case = TRUE))
+
+# Check what proportion is journal articles
+nrow(df_journal) / nrow(df)
+
+```
+
+```{r}
+split_unnest <- function(df, col) {
+  df %>%
+    mutate({{col}} := str_split({{col}}, ";")) %>%
+    unnest({{col}}) %>%
+    mutate({{col}} := str_trim({{col}}))
+}
+pubtypes_long <- split_unnest(df, Publication_Type)
+
+pubtypes_long %>%
+  count(Publication_Type, sort = TRUE)
+mesh_long <- split_unnest(df, MeSH_Terms)
+
+mesh_long %>%
+  count(MeSH_Terms, sort = TRUE)
+keywords_long <- split_unnest(df, Keywords)
+
+keywords_long %>%
+  count(Keywords, sort = TRUE)
+agencies_long <- split_unnest(df, Grant_Agencies)
+
+agencies_long %>%
+  count(Grant_Agencies, sort = TRUE)
+
+
+```
+```{r}
+multi_cols <- c(
+  "Publication_Type",
+  "MeSH_Terms",
+  "Keywords",
+  "Authors",
+  "Affiliations",
+  "Grant_IDs",
+  "Grant_Agencies",
+  "Grant_Countries"
+)
+```
+
+```{r}
+split_unnest <- function(df, colname) {
+  df %>%
+    mutate(tmp = str_split(.data[[colname]], ";")) %>%
+    unnest(tmp) %>%
+    mutate(tmp = str_trim(tmp)) %>%
+    rename(!!colname := tmp)
+}
+
+```
+
+```{r}
+cleaned_lists <- lapply(multi_cols, function(col) {
+  df %>%
+    split_unnest(col) %>%
+    count(.data[[col]], sort = TRUE)
+})
+
+names(cleaned_lists) <- multi_cols
+
+```
+
+```{r}
+cleaned_lists$Publication_Type
+cleaned_lists$MeSH_Terms
+cleaned_lists$Keywords
+cleaned_lists$Grant_Agencies
+
+```
+
+```{r}
+lapply(cleaned_lists, function(tbl) head(tbl, 20))
+
+```
+```{r}
+for (col in multi_cols) {
+  write.csv(cleaned_lists[[col]], paste0(col, "_freq.csv"), row.names = FALSE)
+}
+
+```
+```{r}
+split_unnest <- function(df, colname) {
+  temp <- paste0(colname, "_temp")
+
+  df %>%
+    mutate(!!temp := str_split(.data[[colname]], ";")) %>%
+    select(-all_of(colname)) %>%        # remove original column so no duplication
+    unnest(all_of(temp)) %>%
+    mutate(!!temp := str_trim(.data[[temp]])) %>%
+    rename(!!colname := all_of(temp))
+}
+test_pub <- split_unnest(df, "Publication_Type")
+names(test_pub)
+
+```
+
+```{r}
+multi_cols <- c(
+  "Publication_Type",
+  "MeSH_Terms",
+  "Keywords",
+  "Authors",
+  "Affiliations",
+  "Grant_IDs",
+  "Grant_Agencies",
+  "Grant_Countries"
+)
+
+#------------------------------------------------------------
+# 3. Corrected split + unnest function (no duplicate names)
+#------------------------------------------------------------
+split_unnest <- function(df, colname) {
+  temp <- paste0(colname, "_temp")
+
+  df %>%
+    mutate(!!temp := str_split(.data[[colname]], ";")) %>%
+    select(-all_of(colname)) %>%        # remove original to prevent duplicates
+    unnest(all_of(temp)) %>%
+    mutate(!!temp := str_trim(.data[[temp]])) %>%
+    rename(!!colname := all_of(temp))
+}
+
+#------------------------------------------------------------
+# 4. Frequency tables for each multi-column
+#------------------------------------------------------------
+cleaned_lists <- map(multi_cols, function(col) {
+  df %>%
+    split_unnest(col) %>%
+    count(.data[[col]], sort = TRUE)
+})
+
+names(cleaned_lists) <- multi_cols
+```
+
+```{r}
+cleaned_lists$MeSH_Terms
+cleaned_lists$Keywords
+```
+```{r}
+#------------------------------------------------------------
+# 5. CO-OCCURRENCE NETWORKS
+#------------------------------------------------------------
+cooccur_pairs <- function(df, colA, colB) {
+  dfA <- split_unnest(df, colA)
+  dfAB <- split_unnest(dfA, colB)
+
+  dfAB %>%
+    count(.data[[colA]], .data[[colB]], sort = TRUE)
+}
+
+# Networks
+mesh_keyword_edges   <- cooccur_pairs(df, "MeSH_Terms", "Keywords")
+mesh_pubtype_edges   <- cooccur_pairs(df, "MeSH_Terms", "Publication_Type")
+keyword_pub_edges    <- cooccur_pairs(df, "Keywords", "Publication_Type")
+```
+
+```{r}
+#------------------------------------------------------------
+# 6. TOPIC SUMMARIES
+#------------------------------------------------------------
+
+# MeSH within Publication Type
+mesh_by_pubtype <- df %>%
+  split_unnest("Publication_Type") %>%
+  split_unnest("MeSH_Terms") %>%
+  count(Publication_Type, MeSH_Terms, sort = TRUE)
+
+# Keywords within MeSH
+keywords_by_mesh <- df %>%
+  split_unnest("MeSH_Terms") %>%
+  split_unnest("Keywords") %>%
+  count(MeSH_Terms, Keywords, sort = TRUE)
+
+#------------------------------------------------------------
+# 7. YEARLY TRENDS
+#------------------------------------------------------------
+
+# MeSH trends
+mesh_year_trend <- df %>%
+  split_unnest("MeSH_Terms") %>%
+  count(Publication_Year, MeSH_Terms, sort = TRUE)
+
+# Keyword trends
+keyword_year_trend <- df %>%
+  split_unnest("Keywords") %>%
+  count(Publication_Year, Keywords, sort = TRUE)
+
+#------------------------------------------------------------
+# 8. AGE-WISE TRENDS
+#------------------------------------------------------------
+
+age_terms <- c("Child", "Adolescent", "Adult", "Middle Aged", "Aged")
+
+age_year_trends <- df %>%
+  split_unnest("MeSH_Terms") %>%
+  filter(MeSH_Terms %in% age_terms) %>%
+  count(Publication_Year, MeSH_Terms, sort = TRUE)
+
+#------------------------------------------------------------
+# 9. GENDER TRENDS
+#------------------------------------------------------------
+
+gender_terms <- c("Male", "Female")
+
+gender_year_trends <- df %>%
+  split_unnest("MeSH_Terms") %>%
+  filter(MeSH_Terms %in% gender_terms) %>%
+  count(Publication_Year, MeSH_Terms, sort = TRUE)
+```
+
+```{r}
+library(text2vec)
+library(uwot)
+library(dbscan)
+library(tidytext)
+library(reticulate)
+library(tm)
+```
+```{r}
+
+
+#----------------------------------------------------------
+# 0. Configure Python environment
+#----------------------------------------------------------
+# Ensure python has these installed:
+# pip install sentence-transformers umap-learn hdbscan
+
+py_config()   # check environment
+
+py_install(
+  c("sentence-transformers", "umap-learn", "hdbscan"),
+  pip = TRUE
+)
+
+st <- import("sentence_transformers")
+umap <- import("umap")
+
+#----------------------------------------------------------
+# 1. Load your dataset
+#----------------------------------------------------------
+# df should have columns Title and Abstract
+
+df$text_full <- paste(df$Title %||% "", df$Abstract %||% "")
+df$text_full <- trimws(df$text_full)
+
+texts <- df$text_full
+texts[is.na(texts)] <- ""
+
+#----------------------------------------------------------
+# 2. Compute embeddings (Python)
+#----------------------------------------------------------
+model <- st$SentenceTransformer(
+  "sentence-transformers/paraphrase-multilingual-mpnet-base-v2"
+)
+
+emb_list <- model$encode(texts, show_progress_bar = TRUE)
+```
+
+```{r}
+# Convert python list of vectors → numeric matrix
+emb <- reticulate::py_to_r(emb_list)
+
+rm(emb_list); gc()
+```
+
+```{r}
+#----------------------------------------------------------
+# 3. Reduce embedding dimensionality via PCA (50 dims)
+#    (This prevents UMAP from hanging)
+#----------------------------------------------------------
+pca <- prcomp(emb, rank. = 50)
+emb_pca <- pca$x
+
+rm(emb); gc()
+```
+
+```{r}
+#----------------------------------------------------------
+# 4. Run Python UMAP (MUCH faster than R version)
+#----------------------------------------------------------
+umap_model <- umap$UMAP(
+  n_neighbors = 15L,
+  n_components = 5L,
+  min_dist = 0.001,
+  random_state = 123L
+)
+
+umap_emb <- umap_model$fit_transform(emb_pca)
+
+# umap_emb is a python ndarray → convert to R matrix
+umap_emb <- as.matrix(umap_emb)
+
+rm(emb_pca); gc()
+```
+
+```{r}
+#----------------------------------------------------------
+# 5. Cluster UMAP space with HDBSCAN (R)
+#----------------------------------------------------------
+cl <- hdbscan(umap_emb, minPts = 15)
+
+df$topic <- cl$cluster   # topic 0 = noise/outliers
+
+table(df$topic)
+```
+
+```{r}
+#----------------------------------------------------------
+# 6. Build BERTopic-like C-TF-IDF topic representations
+#----------------------------------------------------------
+# Combine documents by topic
+topic_docs <- df %>%
+  filter(topic > 0) %>%      # ignore noise cluster
+  group_by(topic) %>%
+  summarise(text = paste(text_full, collapse = " "),
+            .groups = "drop")
+
+# Tokenize
+tokens <- topic_docs %>%
+  unnest_tokens(word, text) %>%
+  anti_join(stop_words, by="word")
+
+# Build DTM
+dtm <- tokens %>%
+  count(topic, word) %>%
+  cast_dtm(topic, word, n)
+
+# Apply TF-IDF (approximates C-TF-IDF)
+tfidf <- weightTfIdf(dtm)
+tfidf_mat <- as.matrix(tfidf)
+
+#----------------------------------------------------------
+# 7. Extract top words per topic (same logic as BERTopic)
+#----------------------------------------------------------
+top_words <- lapply(1:nrow(tfidf_mat), function(i){
+  row <- tfidf_mat[i, ]
+  top <- sort(row, decreasing = TRUE)[1:10]
+  return(names(top))
+})
+
+names(top_words) <- topic_docs$topic
+
+# Inspect topics
+top_words
+
+#----------------------------------------------------------
+# 8. Attach representative words back to df
+#----------------------------------------------------------
+df$topic_words <- sapply(df$topic, function(t) {
+  if (t == 0) return(NA)
+  paste(top_words[[as.character(t)]], collapse = ", ")
+})
+
+#----------------------------------------------------------
+# 9. Save final dataset
+#----------------------------------------------------------
+write.csv(df, "pubmed_with_topics.csv", row.names = FALSE)
+
+```
+
+```{r}
+df_journal <- df %>%
+  filter(grepl("\\bJournal Article\\b", Publication_Type, ignore.case = TRUE))
+split_unnest <- function(df, colname) {
+  temp <- paste0(colname, "_temp")
+  df %>%
+    mutate(!!temp := str_split(.data[[colname]], ";")) %>%
+    select(-all_of(colname)) %>%
+    unnest(all_of(temp)) %>%
+    mutate(!!temp := str_trim(.data[[temp]])) %>%
+    rename(!!colname := all_of(temp))
+}
+
+```
+
+```{r}
+mesh_long <- df_journal %>%
+  split_unnest("MeSH_Terms") %>%
+  select(PMID, term = MeSH_Terms)
+
+keywords_long <- df_journal %>%
+  split_unnest("Keywords") %>%
+  select(PMID, term = Keywords)
+
+all_terms_long <- bind_rows(mesh_long, keywords_long) %>%
+  filter(term != "", !is.na(term)) %>%
+  distinct()
+
+```
+
+```{r}
+pmids_male <- all_terms_long %>%
+  filter(tolower(term) == "male") %>%
+  pull(PMID) %>% unique()
+
+pmids_female <- all_terms_long %>%
+  filter(tolower(term) == "female") %>%
+  pull(PMID) %>% unique()
+
+```
+
+```{r}
+pmids_both <- intersect(pmids_male, pmids_female)
+
+pmids_male_only   <- setdiff(pmids_male, pmids_female)
+pmids_female_only <- setdiff(pmids_female, pmids_male)
+
+```
+```{r}
+df_male_only <- df_journal %>%
+  filter(PMID %in% pmids_male_only)
+
+df_female_only <- df_journal %>%
+  filter(PMID %in% pmids_female_only)
+
+df_discard_both <- df_journal %>%
+  filter(PMID %in% pmids_both)
+
+```
+
+```{r}
+length(pmids_male_only)
+length(pmids_female_only)
+length(pmids_both)
+
+```
+
